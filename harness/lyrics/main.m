@@ -21,6 +21,8 @@
 //   -toggleAt S    switches the pronunciation and the translation over S seconds in, as the menu would
 //   -translateIn S keeps copies of the lines S seconds in with every other one translated, as
 //                  Musixmatch's community translations come in after the lines on the phone
+//   -translateTo TAG the language translations are asked in, as a tag such as es (stubs.m)
+//   -foreign 0     the song counts as already in that language, so no translation is suggested (stubs.m)
 //   -gemini 1      a Gemini key is set, so the menu offers Translate with Gemini (stubs.m answers it)
 //   -geminiDelay S stubs.m's Gemini answers S seconds later instead of at once
 //   -onDevice 1    Translate on iPhone is offered (stubs.m answers it)
@@ -439,13 +441,13 @@ static void runChecks(SGRKaraokeView *karaoke, UIView *host) {
     line.words.lastObject.end = line.words.lastObject.start + 3000;
     line.end = line.words.lastObject.end;
 #ifdef SGKeyLyricsRomanised
-    id style = ((id (*)(id, SEL, CGFloat, NSArray *, BOOL, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGRKaraokeStyle") alloc],
+    id style = ((id (*)(id, SEL, CGFloat, NSArray *, BOOL, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGKaraokeStyle") alloc],
         NSSelectorFromString(@"initWithSize:order:pronunciation:translation:romanised:"), 30, SGRLyricsTextOrder(), NO, NO, NO);
 #else
-    id style = ((id (*)(id, SEL, CGFloat, NSArray *, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGRKaraokeStyle") alloc],
+    id style = ((id (*)(id, SEL, CGFloat, NSArray *, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGKaraokeStyle") alloc],
         NSSelectorFromString(@"initWithSize:order:pronunciation:translation:"), 30, SGRLyricsTextOrder(), NO, NO);
 #endif
-    UIView *lineView = ((id (*)(id, SEL, id, CGFloat, id, id, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGRKaraokeLineView") alloc],
+    UIView *lineView = ((id (*)(id, SEL, id, CGFloat, id, id, BOOL, BOOL))objc_msgSend)([NSClassFromString(@"SGKaraokeLineView") alloc],
         NSSelectorFromString(@"initWithLine:width:style:under:blurred:sweepsEstimates:"), line, 300, style, nil, NO, NO);
     [karaoke.window addSubview:lineView];
     [lineView setValue:@YES forKey:@"active"];
@@ -458,6 +460,12 @@ static void runChecks(SGRKaraokeView *karaoke, UIView *host) {
     CGFloat first = letters.firstObject.transform.ty, last = letters.lastObject.transform.ty;
     expect(letters.count == 4 && first < -1.5 && last > first + 0.25,
            [NSString stringWithFormat:@"its %lu letters rise in a wave (first %.2f, last %.2f)", (unsigned long)letters.count, first, last]);
+    // Sung through, the sweep's mask still leaves the glow room past the word on every side (issue #68).
+    ((void (*)(id, SEL, double))objc_msgSend)(lineView, NSSelectorFromString(@"showTime:"), line.words.lastObject.end + 100.0);
+    CGRect room = lit.layer.mask.frame;
+    expect(CGRectGetMinX(room) <= -30 && CGRectGetMinY(room) <= -30 && CGRectGetMaxY(room) >= lit.bounds.size.height + 30,
+           [NSString stringWithFormat:@"sung through, the sweep's mask leaves the glow room past the word (%@)", NSStringFromCGRect(room)]);
+    glow = lit.layer.shadowOpacity;
     [lineView setValue:@NO forKey:@"active"];
     expect(lit.layer.shadowOpacity == glow, @"the glow stays on as its line goes out, for the fade to carry it");
     after(0.8, ^{
@@ -505,7 +513,8 @@ static void runChecks(SGRKaraokeView *karaoke, UIView *host) {
         if ([item.title isEqualToString:@"Translate with Gemini"]) gemini = (UIAction *)item;
     }
     expect(gemini.subtitle.length > 0, [NSString stringWithFormat:@"the Gemini item says: %@", gemini.subtitle]);
-    ((void (*)(id, SEL))objc_msgSend)(karaoke, NSSelectorFromString(@"translateWithGemini"));
+    // The item's own handler, as a tap runs it: UIAction has no public way to run one.
+    ((UIActionHandler)[gemini valueForKey:@"handler"])(gemini);
     BOOL offered = NO;
     for (UIMenuElement *item in extras.menu.children) offered |= [item.title isEqualToString:@"Translate with Gemini"];
     expect(extras.configuration.showsActivityIndicator && !offered, @"while Gemini works the button spins and the item is gone");
