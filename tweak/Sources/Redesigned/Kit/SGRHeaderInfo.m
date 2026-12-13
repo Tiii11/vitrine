@@ -1,4 +1,4 @@
-// The header's text and controls, the redesign's own. Laid out top down from where the content has to start
+// Laid out top down from where the content has to start
 // for its bottom to sit SGRHeaderInfoBottom above the view's.
 #import "Core/SGCore.h"
 #import "SGRHeaderInfo.h"
@@ -9,6 +9,15 @@
 
 const CGFloat SGRHeaderInfoBottom = 14;
 const CGFloat SGRHeaderInfoTitleRise = 56;
+
+UIControl *SGRHeaderDownloadControl(UIView *header) {
+    static char granularKey, plainKey;
+    UIView *button = SGRFindByIdentifier(header, @"DownloadButton.Granular*", &granularKey);
+    if (![button isKindOfClass:UIControl.class]) {
+        button = SGRFindByIdentifier(header, @"Components.UI.DownloadButton", &plainKey);
+    }
+    return [button isKindOfClass:UIControl.class] ? (UIControl *)button : nil;
+}
 
 BOOL SGRFullBleedCovers(void) {
     static BOOL on;
@@ -125,23 +134,25 @@ UIImageView *SGRCreatorPicture(UIView *root) {
 }
 @end
 static char kInfoGlassKey, kInfoDimKey;
+// A glass circle with a symbol that runs a block: the "i" (About) and the artist's Download.
 @interface SGRInfoButton : UIControl
 @property (nonatomic, copy) void (^action)(void);
+- (instancetype)initWithSymbol:(NSString *)symbol label:(NSString *)label;
 @end
 @implementation SGRInfoButton {
     UIImageView *_glyph;
 }
-- (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
+- (instancetype)initWithSymbol:(NSString *)symbol label:(NSString *)label {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
     UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:kInfoGlyph weight:UIImageSymbolWeightSemibold];
-    _glyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"info" withConfiguration:config]];
+    _glyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:config]];
     _glyph.contentMode = UIViewContentModeCenter;
     _glyph.tintColor = SGRPrimary();
     _glyph.userInteractionEnabled = NO;
     [self addSubview:_glyph];
     self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitButton;
-    self.accessibilityLabel = @"About";
+    self.accessibilityLabel = label;
     [self addTarget:self action:@selector(sgr_down) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(sgr_up) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self addTarget:self action:@selector(sgr_tap) forControlEvents:UIControlEventTouchUpInside];
@@ -173,8 +184,10 @@ static char kInfoGlassKey, kInfoDimKey;
     UIImageView *_picture;   // the creator's, round, before the name
     __weak UIImageView *_pictureSource;
     UIImage *_titleImage;   // what the title's place is laid out for; the logo keeps its picture while it fades out
-    SGRMirrorButton *_shuffle, *_trailing;
-    UIImage *_shuffleGlyph;   // _shuffle's fallback when the page gives none (leadingFallback)
+    SGRMirrorButton *_shuffle, *_trailing, *_download;
+    UIScrollView *_leadingControls;
+    SGRInfoButton *_artistDownload;
+    UIImage *_shuffleGlyph;   // _shuffle fallback for pages without a custom leading glyph.
     SGRPlayCapsule *_play;
     // The artist row's, made by -showInfoPlay:... and never by the other pages.
     SGRRoundPlay *_roundPlay;
@@ -223,8 +236,6 @@ static char kInfoGlassKey, kInfoDimKey;
 // pull or a tap through to the page under it.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    // The creator label is the width of the view, so the label itself answers a touch well away from the
-    // name; both it and the view answer only where the name is drawn.
     if (hit == self || hit == _creator) return [self sgr_creatorHit:point] ?: [self sgr_nameHit:point];
     return hit;
 }
@@ -275,7 +286,6 @@ static char kInfoGlassKey, kInfoDimKey;
     return label == _creator ? 4 : 2;
 }
 
-// The title's line: the picture's fitted height where there is a picture, the label's otherwise.
 - (CGSize)sgr_sizeOf:(UILabel *)label width:(CGFloat)text {
     if (label != _title || !_titleImage) return [label sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)];
     CGSize image = _titleImage.size;
@@ -297,9 +307,7 @@ static char kInfoGlassKey, kInfoDimKey;
     return changed;
 }
 
-// The creator line, tappable. The label is as wide as the view and centered, so the target is narrowed to
-// the text itself -- a tap either side of a short name belongs to the page under it, which a pull down
-// starts on. Spotify's own control stays concealed where it is and only fires.
+// Spotify's own control stays concealed where it is and only fires.
 - (void)showCreatorLink:(UIView *)control {
     _creatorLink = control;
     BOOL live = control != nil;
@@ -379,6 +387,53 @@ static char kInfoGlassKey, kInfoDimKey;
 
 - (void)showShuffle:(UIView *)shuffle play:(UIView *)play trailing:(UIView *)trailing
    trailingFallback:(UIImage *)trailingFallback playColor:(UIColor *)playColor {
+    if (_leadingControls && !_leadingControls.hidden) {
+        _leadingControls.hidden = YES;
+        [_download removeFromSuperview];
+        _artistDownload.action = nil;
+        [self addSubview:_shuffle];
+        [self addSubview:_trailing];
+        [self setNeedsLayout];
+    }
+    [self sgr_showShuffle:shuffle play:play trailing:trailing trailingFallback:trailingFallback playColor:playColor];
+}
+
+- (void)showShuffle:(UIView *)shuffle play:(UIView *)play add:(UIView *)add
+           download:(UIControl *)download playColor:(UIColor *)playColor {
+    [self sgr_prepareLeadingControls];
+    _artistDownload.hidden = YES;
+    _download.hidden = NO;
+    [_download feedFrom:download];
+    [self sgr_showShuffle:shuffle play:play trailing:add
+         trailingFallback:[UIImage systemImageNamed:@"plus"] playColor:playColor];
+}
+
+- (void)sgr_prepareLeadingControls {
+    if (!_leadingControls) {
+        _leadingControls = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        _leadingControls.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        _leadingControls.showsHorizontalScrollIndicator = NO;
+        _leadingControls.directionalLockEnabled = YES;
+        _leadingControls.delaysContentTouches = NO;
+        _leadingControls.hidden = YES;
+        [self insertSubview:_leadingControls belowSubview:_play];
+        _download = [[SGRMirrorButton alloc] initWithFrame:CGRectZero];
+        _download.fallbackGlyph = [UIImage systemImageNamed:@"arrow.down"];
+        _download.accessibilityIdentifier = @"Vitrine.Header.Download";
+    }
+    if (_leadingControls.hidden) {
+        _leadingControls.hidden = NO;
+        _leadingControls.contentOffset = CGPointZero;
+        [_leadingControls addSubview:_shuffle];
+        [_leadingControls addSubview:_download];
+        [_leadingControls addSubview:_trailing];
+        [self setNeedsLayout];
+    }
+
+}
+
+- (void)sgr_showShuffle:(UIView *)shuffle play:(UIView *)play trailing:(UIView *)trailing
+       trailingFallback:(UIImage *)trailingFallback playColor:(UIColor *)playColor {
     _trailing.fallbackGlyph = trailingFallback;
     // Back to the shuffle glyph when the page gives none: a header reused after a show must not keep its gear.
     UIImage *leading = self.leadingFallback ?: _shuffleGlyph;
@@ -419,7 +474,7 @@ static char kInfoGlassKey, kInfoDimKey;
     [self showShuffle:nil play:nil trailing:trailing trailingFallback:trailingFallback playColor:playColor];
     if (!_roundPlay) {
         _roundPlay = [[SGRRoundPlay alloc] initWithFrame:CGRectZero];
-        _info = [[SGRInfoButton alloc] initWithFrame:CGRectZero];
+        _info = [[SGRInfoButton alloc] initWithSymbol:@"info" label:@"About"];
         [self addSubview:_info];
         [self addSubview:_roundPlay];
         _measuredWidth = -1;
@@ -442,6 +497,46 @@ static char kInfoGlassKey, kInfoDimKey;
 - (void)playingStateChanged {
     [_roundPlay showPlaying:self.playing ? self.playing() : NO];
 }
+
+- (void)showArtistInfoPlay:(UIView *)play trailing:(UIView *)trailing
+           downloadAction:(void (^)(void))action playColor:(UIColor *)playColor {
+    [self showInfoPlay:play trailing:trailing trailingFallback:nil playColor:playColor];
+    if (action && !_artistDownload) {
+        _artistDownload = [[SGRInfoButton alloc] initWithSymbol:@"arrow.down" label:@"Download"];
+        _artistDownload.accessibilityIdentifier = @"Vitrine.Artist.Download";
+    }
+    BOOL changed = action && _artistDownload.superview != self;
+    if (changed) [self addSubview:_artistDownload];
+    changed |= _artistDownload && _artistDownload.hidden != (action == nil);
+    _artistDownload.action = action;
+    _artistDownload.hidden = action == nil;
+    if (changed) [self setNeedsLayout];
+}
+- (void)sgr_layoutSeparateControlsAtY:(CGFloat)y width:(CGFloat)width {
+    CGFloat side = SGRActionHeight;
+    CGFloat rowWidth = MAX(0, width - 2 * kSide);
+    CGFloat playWidth = MIN(MAX(kPlayWidth, [_play sgr_width]), MAX(0, rowWidth - side - kRowSpacing));
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    _play.frame = CGRectMake(rtl ? kSide : width - kSide - playWidth, y, playWidth, side);
+    CGFloat leadingWidth = MAX(0, rowWidth - playWidth - kRowSpacing);
+    NSMutableArray<UIView *> *shown = [NSMutableArray array];
+    for (UIView *button in @[_shuffle, _download, _trailing]) if (!button.hidden) [shown addObject:button];
+    CGFloat controlsWidth = MAX(0, shown.count * (side + kRowSpacing) - kRowSpacing);
+    // Shuffle at the leading edge, so the right one in a right-to-left row.
+    for (NSUInteger i = 0; i < shown.count; i++) {
+        CGFloat x = i * (side + kRowSpacing);
+        shown[i].frame = CGRectMake(rtl ? controlsWidth - side - x : x, 0, side, side);
+    }
+    CGFloat groupWidth = MIN(controlsWidth, leadingWidth);
+    _leadingControls.frame = CGRectMake(rtl ? width - kSide - groupWidth : kSide, y, groupWidth, side);
+    _leadingControls.contentSize = CGSizeMake(controlsWidth, side);
+    _leadingControls.scrollEnabled = controlsWidth > leadingWidth;
+    CGFloat offset = MIN(MAX(0, _leadingControls.contentOffset.x), MAX(0, controlsWidth - leadingWidth));
+    if (offset != _leadingControls.contentOffset.x && !_leadingControls.dragging) {
+        _leadingControls.contentOffset = CGPointMake(offset, 0);
+    }
+}
+
 - (void)trailingStateChanged {
     if (_trailing.source) [_trailing feedFrom:_trailing.source];
 }
@@ -501,24 +596,29 @@ static char kInfoGlassKey, kInfoDimKey;
     }
     if (previous) y += kRowAbove;
 
-    // Play on the middle of the page, the other two hung off its sides, so it holds its place whether both
-    // are there or not.
     CGFloat side = SGRActionHeight;
     if (_roundPlay) {
-        // The two glass circles on the middle of the round play's height, the group centered.
-        CGRect disc = CGRectMake(round((width - kRoundPlay) / 2), y, kRoundPlay, kRoundPlay);
+        BOOL hasDownload = _artistDownload && !_artistDownload.hidden && _artistDownload.superview == self;
+        CGFloat discX = round((width - kRoundPlay - (hasDownload ? side + kRowSpacing : 0)) / 2);
+        CGRect disc = CGRectMake(discX, y, kRoundPlay, kRoundPlay);
         CGFloat inset = (kRoundPlay - side) / 2;
         _roundPlay.frame = disc;
         _info.frame = CGRectMake(CGRectGetMinX(disc) - kRowSpacing - side, y + inset, side, side);
         _trailing.frame = CGRectMake(CGRectGetMaxX(disc) + kRowSpacing, y + inset, side, side);
+        CGFloat beside = _trailing.hidden ? CGRectGetMaxX(disc) : CGRectGetMaxX(_trailing.frame);
+        if (hasDownload) _artistDownload.frame = CGRectMake(beside + kRowSpacing, y + inset, side, side);
         y += kRoundPlay;
     } else {
-    // As wide as its word, short of pushing the other two off the page.
-    CGFloat playWidth = MIN(MAX(kPlayWidth, [_play sgr_width]), width - 2 * (kSide + side + kRowSpacing));
-    CGRect play = CGRectMake(round((width - playWidth) / 2), y, playWidth, side);
-    _play.frame = play;
-    _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);
-    _trailing.frame = CGRectMake(CGRectGetMaxX(play) + kRowSpacing, y, side, side);
+    if (_leadingControls && !_leadingControls.hidden) {
+        [self sgr_layoutSeparateControlsAtY:y width:width];
+    } else {
+        // Center Play while there is only one action besides Shuffle.
+        CGFloat playWidth = MIN(MAX(kPlayWidth, [_play sgr_width]), MAX(0, width - 2 * (kSide + side + kRowSpacing)));
+        CGRect play = CGRectMake(round((width - playWidth) / 2), y, playWidth, side);
+        _play.frame = play;
+        _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);
+        _trailing.frame = CGRectMake(CGRectGetMaxX(play) + kRowSpacing, y, side, side);
+    }
     y += side;
     }
 
